@@ -2100,7 +2100,7 @@ app.get('/api/work/mine', auth, studentOnly, wrap(async (req, res) => {
 }));
 
 // ---------- 경찰: 벌금 ----------
-const fineItems = (S) => [{ id: 'late', name: '지각', amount: Number(S.지각벌금) }, { id: 'curse', name: '욕설', amount: null }, { id: 'other', name: '기타', amount: null }];
+const fineItems = (S) => [{ id: 'late', name: '지각', amount: Number(S.지각벌금) }, { id: 'late2', name: '지각(2배)', amount: Number(S.지각벌금) * 2 }, { id: 'curse', name: '욕설', amount: null }, { id: 'other', name: '기타', amount: null }];
 // 직업 활동 교사 모드에 쓸 직업 목록 (서버가 기억한 직업만 써서 Firestore를 읽지 않아요)
 app.get('/api/work/joblist', guard('teacher'), wrap(async (req, res) => {
   res.json(Object.values(await getJobs()).sort((a, b) => (a.order || 0) - (b.order || 0)).map((j) => ({ id: j.id, name: j.name, perms: j.perms || [] })));
