@@ -1493,10 +1493,15 @@ const TEACHER_AUTHOR = '선생님';
 const MAX_PHOTO_CHARS = 700000; // base64 글자 수 (약 500KB)
 const MAX_FILE_BYTES = 700000; // 파일 하나 (약 680KB). Firestore 문서 1MB 제한 때문에 base64로 저장해도 넘지 않는 크기
 const FILE_EXTS = ['md', 'pdf', 'txt'];
-// 보드 글·댓글·추천은 서버가 45초 기억하고, 그 보드에 쓰기가 있으면 바로 비워요. 글 개수는 5분 기억하고 쓰기 때 가감해요.
+// 보드 글·댓글·추천은 서버가 30분 기억해요. 글·댓글·추천·수정·삭제가 생기면 기억을 지우지 않고 그 부분만 고쳐요
+// (전에는 쓰기마다 기억을 지워서, 다음에 보드를 연 학생이 글·댓글·추천을 통째로 다시 읽었어요 → Firestore 읽기가 많았어요).
+// 기억을 통째로 지우는 건 판 정리·보드 설정 바꾸기·보드 지우기·데이터 가져오기처럼 드문 선생님 작업 때만이에요.
 const boardCache = { ver: 0, posts: new Map(), counts: null, countsAt: 0 };
-const BOARD_TTL = 45 * 1000, COUNTS_TTL = 5 * 60 * 1000;
+const BOARD_TTL = 30 * 60 * 1000, COUNTS_TTL = 30 * 60 * 1000;
 function clearBoard(boardId) { boardCache.ver++; boardCache.posts.delete(String(boardId)); }
+// 기억해 둔 보드가 있으면 그 자리에서 고쳐요 (없으면 다음에 열 때 읽어요). ver를 올려서, 지금 읽는 중인 옛 내용이 기억되지 않게 해요.
+function patchBoard(boardId, fn) { boardCache.ver++; const hit = boardCache.posts.get(String(boardId)); if (hit) fn(hit); }
+const cachedPost = (raw, id) => raw.ps.find((x) => x.id === id);
 function clearAllBoards() { boardCache.ver++; boardCache.posts.clear(); boardCache.counts = null; }
 function bumpCount(boardId, delta) { boardCache.ver++; if (boardCache.counts) boardCache.counts[boardId] = Math.max(0, (boardCache.counts[boardId] || 0) + delta); }
 async function boardCounts() {
@@ -1629,8 +1634,9 @@ async function writePost(boardId, authorId, b, S, admin) {
   const files = await saveFiles(postId, fileList);
   const at = Timestamp.now();
   const spot = board.layout === 'free' ? randomFreeSpot((await boardRaw(board.id)).ps.filter((p) => !p.deleted)) : {};
-  await db.collection('boardPosts').doc(postId).set({ boardId: board.id, authorId, at, text, link, photoIds, files, deleted: false, order: -Date.now(), ...spot });
-  clearBoard(board.id); bumpCount(board.id, 1);
+  const doc = { boardId: board.id, authorId, at, text, link, photoIds, files, deleted: false, order: -Date.now(), ...spot };
+  await db.collection('boardPosts').doc(postId).set(doc);
+  patchBoard(board.id, (raw) => raw.ps.push({ id: postId, ...doc })); bumpCount(board.id, 1);
   const extra = [photoIds.length > 1 ? `사진 ${photoIds.length}장` : '', files.length ? `파일 ${files.length}개` : ''].filter(Boolean).join('과 ');
   const post = postView({ id: postId, authorId, at, text, link, photoIds, files, ...spot }, await nameOf(), authorId === TEACHER_AUTHOR ? '' : authorId, { likes: 0, liked: false, comments: [] });
   return { message: extra ? `${extra}과(와) 함께 올렸어요!` : '올렸어요!', post };
@@ -1714,7 +1720,7 @@ app.post('/api/board/post/:id/edit', auth, studentOnly, wrap(async (req, res) =>
   await ref.update({ text, link, photoIds: keep.concat(added), files: keepFiles.concat(addedFiles) });
   await Promise.all(old.filter((id) => !keep.includes(id)).map((id) => db.collection('boardPhotos').doc(id).delete()));
   await Promise.all(oldFiles.filter((f) => !keepFiles.some((k) => k.id === f.id)).map((f) => db.collection('boardFiles').doc(f.id).delete()));
-  clearBoard(d.data().boardId);
+  patchBoard(d.data().boardId, (raw) => { const c = cachedPost(raw, ref.id); if (c) Object.assign(c, { text, link, photoIds: keep.concat(added), files: keepFiles.concat(addedFiles) }); });
   const post = postView({ id: ref.id, authorId: d.data().authorId, at: d.data().at, x: d.data().x, y: d.data().y, text, link, photoIds: keep.concat(added), files: keepFiles.concat(addedFiles) }, await nameOf(), req.user.id, {});
   res.json({ ok: true, message: '글을 고쳤어요', post });
 }));
@@ -1725,7 +1731,7 @@ app.post('/api/board/post/:id/delete', auth, studentOnly, wrap(async (req, res) 
   if (!d.exists || d.data().deleted) throw new UserError('그 글을 찾을 수 없어요');
   if (d.data().authorId !== req.user.id) throw new UserError('내가 쓴 글만 지울 수 있어요');
   await ref.update({ deleted: true });
-  clearBoard(d.data().boardId); bumpCount(d.data().boardId, -1);
+  patchBoard(d.data().boardId, (raw) => { const c = cachedPost(raw, ref.id); if (c) c.deleted = true; }); bumpCount(d.data().boardId, -1);
   res.json({ ok: true, message: '글을 지웠어요' });
 }));
 
@@ -1738,12 +1744,13 @@ app.post('/api/board/comment', auth, studentOnly, wrap(async (req, res) => {
   if (!p.exists || p.data().deleted) throw new UserError('그 글을 찾을 수 없어요');
   const board = await getBoard(p.data().boardId);
   if (!board.active || !board.comments) throw new UserError('이 보드는 댓글을 받지 않아요');
-  const mine = await db.collection('boardComments').where('postId', '==', p.id).get();
   const max = Number(S.글당최대댓글) || 50;
-  if (mine.docs.filter((d) => !d.data().deleted).length >= max) throw new UserError(`댓글이 너무 많아요 (${max}개까지)`);
+  const raw = await boardRaw(board.id); // 댓글 수는 기억해 둔 보드로 세요 (따로 읽지 않아요)
+  if (raw.cs.filter((c) => c.postId === p.id && !c.deleted).length >= max) throw new UserError(`댓글이 너무 많아요 (${max}개까지)`);
   const cid = newId('C'), at = Timestamp.now();
-  await db.collection('boardComments').doc(cid).set({ postId: p.id, boardId: board.id, studentId: req.user.id, at, text, deleted: false });
-  clearBoard(board.id);
+  const doc = { postId: p.id, boardId: board.id, studentId: req.user.id, at, text, deleted: false };
+  await db.collection('boardComments').doc(cid).set(doc);
+  patchBoard(board.id, (r) => r.cs.push({ id: cid, ...doc }));
   res.json({ ok: true, message: '댓글을 달았어요', comment: { id: cid, name: (await studentNames())[req.user.id] || req.user.id, at: timeStr(at.toDate()), text } });
 }));
 
@@ -1759,7 +1766,10 @@ app.post('/api/board/like', auth, studentOnly, wrap(async (req, res) => {
     t.set(ref, { postId: p.id, boardId: board.id, studentId: req.user.id, at: Timestamp.now() });
     return false;
   });
-  clearBoard(board.id);
+  patchBoard(board.id, (raw) => {
+    raw.ls = raw.ls.filter((l) => !(l.postId === p.id && l.studentId === req.user.id));
+    if (!cancelled) raw.ls.push({ postId: p.id, boardId: board.id, studentId: req.user.id });
+  });
   res.json({ ok: true, message: cancelled ? '추천을 취소했어요' : '추천했어요!', liked: !cancelled });
 }));
 
@@ -1844,9 +1854,10 @@ app.post('/api/admin/board/:id/order', guard('teacher'), wrap(async (req, res) =
   const snap = await db.collection('boardPosts').where('boardId', '==', req.params.id).get();
   const ok = new Set(snap.docs.map((d) => d.id));
   const T = Date.now(), b = db.batch();
-  ids.filter((id) => ok.has(id)).forEach((id, i) => b.update(db.collection('boardPosts').doc(id), { order: -T + i }));
+  const valid = ids.filter((id) => ok.has(id));
+  valid.forEach((id, i) => b.update(db.collection('boardPosts').doc(id), { order: -T + i }));
   await b.commit();
-  clearBoard(req.params.id);
+  patchBoard(req.params.id, (raw) => valid.forEach((id, i) => { const c = cachedPost(raw, id); if (c) c.order = -T + i; }));
   res.json({ ok: true, message: '순서를 바꿨어요' });
 }));
 // 자유 배치: 선생님이 카드를 옮겨 놓은 자리 저장
@@ -1860,10 +1871,11 @@ app.post('/api/admin/board/:id/move', guard('teacher'), wrap(async (req, res) =>
     const ref = db.collection('boardPosts').doc(String(m.id));
     const d = await ref.get();
     if (!d.exists || d.data().boardId !== board.id || d.data().deleted) continue;
-    await ref.update({ x: clamp(m.x, CANVAS.w - CANVAS.cw), y: clamp(m.y, CANVAS.h - CANVAS.ch) });
+    const pos = { x: clamp(m.x, CANVAS.w - CANVAS.cw), y: clamp(m.y, CANVAS.h - CANVAS.ch) };
+    await ref.update(pos);
+    patchBoard(board.id, (raw) => { const c = cachedPost(raw, ref.id); if (c) Object.assign(c, pos); });
     n++;
   }
-  clearBoard(board.id);
   res.json({ ok: true, message: n ? '자리를 저장했어요' : '옮길 글이 없어요' });
 }));
 // 자유 배치: 모든 글을 순서대로 격자로 다시 놓기
@@ -1878,7 +1890,7 @@ app.post('/api/admin/board/post/:id/delete', guard('teacher'), wrap(async (req, 
   const pd = await ref.get();
   if (!pd.exists) throw new UserError('그 글을 찾을 수 없어요');
   await ref.update({ deleted: true });
-  clearBoard(pd.data().boardId); if (!pd.data().deleted) bumpCount(pd.data().boardId, -1);
+  patchBoard(pd.data().boardId, (raw) => { const c = cachedPost(raw, ref.id); if (c) c.deleted = true; }); if (!pd.data().deleted) bumpCount(pd.data().boardId, -1);
   res.json({ ok: true, message: '글을 숨겼어요' });
 }));
 app.post('/api/admin/board/comment/:id/delete', guard('teacher'), wrap(async (req, res) => {
@@ -1886,7 +1898,7 @@ app.post('/api/admin/board/comment/:id/delete', guard('teacher'), wrap(async (re
   const cd = await ref.get();
   if (!cd.exists) throw new UserError('댓글을 찾을 수 없어요');
   await ref.update({ deleted: true });
-  clearBoard(cd.data().boardId);
+  patchBoard(cd.data().boardId, (raw) => { const c = raw.cs.find((x) => x.id === ref.id); if (c) c.deleted = true; });
   res.json({ ok: true, message: '댓글을 숨겼어요' });
 }));
 
