@@ -1767,8 +1767,10 @@ app.post('/api/board/like', auth, studentOnly, wrap(async (req, res) => {
 app.post('/api/admin/board', guard('teacher'), wrap(async (req, res) => {
   const name = String(req.body.name || '').trim();
   if (!name) throw new UserError('보드 이름을 적어주세요');
+  const existing = await db.collection('boards').get();   // 새 보드는 맨 앞(고정한 보드 바로 뒤)에 와요
+  const front = existing.docs.reduce((m, d) => Math.min(m, d.data().sort ?? d.data().createdMs ?? 0), 0) - 1;
   await db.collection('boards').doc(newId('BD')).set({
-    name, desc: String(req.body.desc || '').trim(), comments: req.body.comments !== false, likes: req.body.likes !== false, active: true, createdMs: Date.now(), sort: Date.now(), layout: req.body.layout === 'free' ? 'free' : 'grid',
+    name, desc: String(req.body.desc || '').trim(), comments: req.body.comments !== false, likes: req.body.likes !== false, active: true, createdMs: Date.now(), sort: front, layout: req.body.layout === 'free' ? 'free' : 'grid',
   });
   res.json({ ok: true, message: `"${name}" 보드를 만들었어요` });
 }));
@@ -1802,21 +1804,34 @@ app.post('/api/admin/board/:id', guard('teacher'), wrap(async (req, res) => {
   clearBoard(req.params.id);
   res.json({ ok: true, message: '저장했어요' });
 }));
+// 보드 안의 글·사진·파일·댓글·추천을 모두 지워요 (보드 자체는 남겨요)
+async function wipeBoardContents(boardId) {
+  const ops = [];
+  for (const c of ['boardPosts', 'boardComments', 'boardLikes']) {
+    const snap = await db.collection(c).where('boardId', '==', boardId).get();
+    snap.docs.forEach((d) => {
+      if (c === 'boardPosts') {
+        (d.data().photoIds || []).forEach((id) => ops.push((b) => b.delete(db.collection('boardPhotos').doc(id))));
+        (d.data().files || []).forEach((f) => ops.push((b) => b.delete(db.collection('boardFiles').doc(f.id))));
+      }
+      ops.push((b) => b.delete(d.ref));
+    });
+  }
+  await commitOps(ops);
+  clearAllBoards();
+}
 app.post('/api/admin/board/:id/delete', guard('teacher'), wrap(async (req, res) => {
   const board = await getBoard(req.params.id);
-  for (const c of ['boardPosts', 'boardComments', 'boardLikes']) {
-    const snap = await db.collection(c).where('boardId', '==', board.id).get();
-    for (const d of snap.docs) {
-      if (c === 'boardPosts') {
-        await Promise.all((d.data().photoIds || []).map((id) => db.collection('boardPhotos').doc(id).delete()));
-        await Promise.all((d.data().files || []).map((f) => db.collection('boardFiles').doc(f.id).delete()));
-      }
-      await d.ref.delete();
-    }
-  }
+  await wipeBoardContents(board.id);
   await db.collection('boards').doc(board.id).delete();
   clearAllBoards();
   res.json({ ok: true, message: `"${board.name}" 보드를 지웠어요` });
+}));
+// 보드 내용만 비우기: 이름·설명·설정은 그대로 두고 글·사진·파일·댓글·추천만 지워요
+app.post('/api/admin/board/:id/clear', guard('teacher'), wrap(async (req, res) => {
+  const board = await getBoard(req.params.id);
+  await wipeBoardContents(board.id);
+  res.json({ ok: true, message: `"${board.name}" 보드의 내용을 모두 비웠어요` });
 }));
 app.post('/api/admin/board/:id/post', guard('teacher'), wrap(async (req, res) => {
   const S = await getSettings();

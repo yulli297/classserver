@@ -1622,9 +1622,10 @@ function boardTeacherPanel() {
     <button type="button" class="btn tiny gray" data-act="bdTog" data-id="${esc(b.id)}" data-k="active">${b.active ? '숨기기' : '보이기'}</button>
     <button type="button" class="btn tiny gray" data-act="bdTog" data-id="${esc(b.id)}" data-k="comments">댓글 ${b.comments ? '끄기' : '켜기'}</button>
     <button type="button" class="btn tiny gray" data-act="bdTog" data-id="${esc(b.id)}" data-k="likes">추천 ${b.likes ? '끄기' : '켜기'}</button>
+    <button type="button" class="btn tiny red" data-act="bdClear" data-id="${esc(b.id)}">내용 비우기</button>
     <button type="button" class="btn tiny red" data-act="bdDel" data-id="${esc(b.id)}">삭제</button></div></div>`; }).join('');
   return `<section class="tpanel" aria-label="교사 모드"><span class="lbl">교사 모드</span><h2>보드 관리</h2>
-    <p class="note">여기 보이는 순서대로 학생 화면에도 나와요. “맨 앞으로 · ▲ · ▼”로 순서를 바꾸고, “📌 맨 위 고정”을 누르면 그 보드가 항상 맨 앞에 와요. 보드를 열어 글·댓글 옆의 삭제 버튼으로 정리할 수 있어요. 학생 글은 학생이 직접 고치거나 지워요.</p>
+    <p class="note">여기 보이는 순서대로 학생 화면에도 나와요. “맨 앞으로 · ▲ · ▼”로 순서를 바꾸고, “📌 맨 위 고정”을 누르면 그 보드가 항상 맨 앞에 와요. 새로 만든 보드는 맨 앞(고정한 보드 바로 뒤)에 와요. “내용 비우기”는 보드 이름과 설정은 두고 글·사진·댓글만 지워요. 보드를 열어 글·댓글 옆의 삭제 버튼으로 정리할 수도 있어요. 학생 글은 학생이 직접 고치거나 지워요.</p>
     ${rows || '<p class="note">아직 보드가 없어요.</p>'}
     <h3 style="margin-top:20px">새 보드 만들기</h3><div class="form">
     <div class="field"><label for="bdName">보드 이름</label><input id="bdName" type="text" maxlength="30" placeholder="자유 게시판"></div>
@@ -1849,6 +1850,11 @@ const BOARD_ACT = {
     const b = st.board.boards.find((x) => x.id === d.id);
     openModal(`<h3>"${esc(b.name)}" 보드를 지울까요?</h3><p>글 ${fmt(b.count)}개와 사진·댓글·추천이 모두 사라지고 되돌릴 수 없어요.</p><div class="row-btn"><button class="btn gray" data-act="close">그만두기</button><button class="btn red" data-act="bdDelGo" data-id="${esc(d.id)}">지우기</button></div>`);
   },
+  bdClear: (d) => {
+    const b = st.board.boards.find((x) => x.id === d.id);
+    openModal(`<h3>"${esc(b.name)}" 보드의 내용을 비울까요?</h3><p>글 ${fmt(b.count)}개와 사진·파일·댓글·추천이 모두 사라지고 되돌릴 수 없어요. 보드 이름과 설정은 그대로 남아요.</p><div class="row-btn"><button class="btn gray" data-act="close">그만두기</button><button class="btn red" data-act="bdClearGo" data-id="${esc(d.id)}">내용 비우기</button></div>`);
+  },
+  bdClearGo: (d) => boardDo('비우는 중이에요', `/api/admin/board/${d.id}/clear`, {}, afterBoards),
   bdDelGo: (d) => boardDo('지우는 중이에요', `/api/admin/board/${d.id}/delete`, {}, afterBoards),
 };
 Object.assign(ACT, BOARD_ACT);
