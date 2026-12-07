@@ -1872,7 +1872,7 @@ function applyTm(el, key) {
   head.after(wrap);
   el.classList.toggle('tmon', !!(st.tm[key] && panel));
 }
-const TYPE_BADGE = { 벌금: 'warn', 국고지출: '', 자리징수: 'green', 알바수당: 'green' };
+const TYPE_BADGE = { 벌금: 'warn', 국고지출: '', 자리징수: 'green', 자리판매: 'warn', 알바수당: 'green' };
 async function loadApprovals(rerender) {
   if (!isTeacher()) return;
   try { st.adm.approvals = await api('/api/admin/approvals'); } catch (e) { toast(e.message, true); }
@@ -2051,13 +2051,13 @@ function seatsHtml() {
     let cells = '';
     for (let c = 1; c <= v.cols; c++) {
       const s = map[r + '-' + c];
-      cells += s ? `<button type="button" class="seat ${s.paid ? 'paid' : s.studentId ? 'taken' : ''} ${s.pending ? 'pend' : ''}" data-act="seatOpen" data-id="${esc(s.id)}" aria-label="${r}줄 ${c}칸"><small>${r}-${c}</small><b>${esc(s.name || '비었음')}</b><i>${fmt(s.price)}${s.paid ? ' · 냄' : s.pending ? ' · 신청중' : ''}</i></button>` : '<div class="seat none"></div>';
+      cells += s ? `<button type="button" class="seat ${s.paid ? 'paid' : s.studentId ? 'taken' : ''} ${s.pending ? 'pend' : ''}" data-act="seatOpen" data-id="${esc(s.id)}" aria-label="${r}줄 ${c}칸"><small>${r}-${c}</small><b>${esc(s.name || '비었음')}</b><i>${fmt(s.price)}${s.selling ? ' · 판매신청' : s.paid ? ' · 냄' : s.pending ? ' · 신청중' : ''}</i></button>` : '<div class="seat none"></div>';
       if (v.aisle.includes(c) && c < v.cols) cells += '<div class="aisle"></div>';
     }
     rows += `<div class="srow">${cells}</div>`;
   }
   const fm = st.forms.seatBulk = st.forms.seatBulk || {};
-  return `<p class="note">칸을 눌러 가격을 정하고 친구를 앉혀요. 돈은 “징수 신청”을 하면 선생님이 승인한 뒤 국고로 들어가요. 자리를 산 친구는 월세(${fmt(v.rent)})가 면제돼요. <span class="badge gray">회색</span> 비었음 · <span class="badge">파랑</span> 등록됨 · <span class="badge green">초록</span> 낸 자리</p>
+  return `<p class="note">칸을 눌러 가격을 정하고 친구를 앉혀요. 돈은 “징수 신청”을 하면 선생님이 승인한 뒤 국고로 들어가요. 자리를 산 친구는 월세(${fmt(v.rent)})가 면제돼요. 산 자리를 팔 때는 “판매 신청”을 하면 선생님이 승인한 뒤 세금 10%를 뗀 90%(반올림)를 돌려줘요. <span class="badge gray">회색</span> 비었음 · <span class="badge">파랑</span> 등록됨 · <span class="badge green">초록</span> 낸 자리</p>
     <div class="blackboard">칠판</div><div class="sgrid">${rows}</div>
     <div class="form" style="margin-top:14px"><div class="field"><label for="sbRow">줄 (비우면 전체)</label><input id="sbRow" type="number" value="${esc(fm.row || '')}"></div><div class="field"><label for="sbPrice">가격 한꺼번에</label><input id="sbPrice" type="number"></div><button type="button" class="btn small sec" data-act="seatBulk">가격 맞추기</button></div>
     <div class="form"><div class="field"><label for="saRow">줄</label><input id="saRow" type="number"></div><div class="field"><label for="saCol">칸</label><input id="saCol" type="number"></div><div class="field"><label for="saPrice">가격</label><input id="saPrice" type="number" value="0"></div><button type="button" class="btn small sec" data-act="seatAdd">칸 추가</button></div>${isTeacher() ? '<div class="tool" style="margin-top:20px"><button type="button" class="btn red small" data-act="seatReset">자리 배치 모두 지우고 새로 만들기</button></div>' : ''}`;
@@ -2066,11 +2066,12 @@ function seatModal(id) {
   const v = st.w.seats; if (!v) { renderWork(); renderInfo(); return; }
   const s = v.seats.find((x) => x.id === id); if (!s) return;
   const opts = `<option value="">(비움)</option>` + v.students.map((x) => `<option value="${esc(x.id)}" ${s.studentId === x.id ? 'selected' : ''}>${esc(x.name)}${x.seat && x.seat !== s.id ? ' · ' + esc(x.seat.replace('P', '')) + ' 자리' : ''}</option>`).join('');
-  openModal(`<h3>${s.row}줄 ${s.col}칸</h3>${s.paid ? '<p>이미 돈을 낸 자리예요. 가격과 앉은 친구를 바꿀 수 없어요.' + (isTeacher() ? ' 선생님은 아래에서 풀 수 있어요.' : ' 바꾸려면 선생님이 먼저 풀어야 해요.') + '</p>' : s.studentId ? `<p>${esc(s.name)}의 행복 ${fmt(s.balance)}${s.shortfall ? ` · <b style="color:var(--red)">${fmt(s.shortfall)} 모자라요</b>` : ' · 낼 수 있어요'}</p>` : ''}
+  openModal(`<h3>${s.row}줄 ${s.col}칸</h3>${s.paid ? '<p>이미 돈을 낸 자리예요. 가격과 앉은 친구를 바꿀 수 없어요.' + (isTeacher() ? ' 선생님은 아래에서 풀 수 있어요.' : ' 바꾸려면 판매를 신청하거나 선생님이 풀어야 해요.') + `<br>팔면 세금 10%를 떼고 <b>${fmt(s.refund)}</b>(90%)을 돌려받아요.` + (s.selling ? ' <b>판매 신청이 선생님 승인을 기다리고 있어요.</b>' : '') + '</p>' : s.studentId ? `<p>${esc(s.name)}의 행복 ${fmt(s.balance)}${s.shortfall ? ` · <b style="color:var(--red)">${fmt(s.shortfall)} 모자라요</b>` : ' · 낼 수 있어요'}</p>` : ''}
     <div class="form"><div class="field"><label for="smPrice">가격</label><input id="smPrice" type="number" value="${s.price}" ${s.paid ? 'disabled' : ''}></div>
     <div class="field"><label for="smWho">앉는 친구</label><select id="smWho" ${s.paid ? 'disabled' : ''}>${opts}</select></div></div>
     <div class="row-btn">${s.paid ? '' : `<button class="btn" data-act="seatSave" data-id="${esc(s.id)}">저장</button>`}${!s.paid && s.studentId ? `<button class="btn sec" data-act="seatCollect" data-id="${esc(s.id)}" ${s.pending ? 'disabled' : ''}>${s.pending ? '신청해 둠' : '징수 신청'}</button>` : ''}</div>
-    <div class="row-btn">${!s.paid ? `<button class="btn gray" data-act="seatDel" data-id="${esc(s.id)}">칸 없애기</button>` : ''}${s.paid && isTeacher() ? `<button class="btn gray" data-act="seatRelease" data-id="${esc(s.id)}" data-refund="0">풀기</button><button class="btn red" data-act="seatRelease" data-id="${esc(s.id)}" data-refund="1">풀고 환불</button>` : ''}<button class="btn gray" data-act="close">닫기</button></div>`);
+    ${s.paid ? `<div class="row-btn"><button class="btn sec" data-act="seatSell" data-id="${esc(s.id)}" ${s.selling ? 'disabled' : ''}>${s.selling ? '판매 신청해 둠' : '판매 신청'}</button></div>` : ''}
+    <div class="row-btn">${!s.paid ? `<button class="btn gray" data-act="seatDel" data-id="${esc(s.id)}">칸 없애기</button>` : ''}${s.paid && isTeacher() ? `<button class="btn gray" data-act="seatRelease" data-id="${esc(s.id)}" data-refund="0">풀기</button><button class="btn red" data-act="seatRelease" data-id="${esc(s.id)}" data-refund="1">풀고 90% 환불</button>` : ''}<button class="btn gray" data-act="close">닫기</button></div>`);
 }
 /* ---- 국세청: 국고 ---- */
 function treasuryWorkHtml() {
@@ -2218,6 +2219,7 @@ const WORK_ACT = {
     });
     if (r) { closeModal(); toast('저장했어요'); st.info = null; loadSeats(); if (isTeacher()) loadAdmStudents(false); }
   },
+  seatSell: async (d) => { const r = await run('신청하는 중이에요', () => api(`/api/work/seats/${d.id}/sell`, { method: 'POST', body: {} })); if (r) { closeModal(); toast(r.message); loadSeats(); loadApprovals(false); } },
   seatCollect: async (d) => { const r = await run('신청하는 중이에요', () => api(`/api/work/seats/${d.id}/collect`, { method: 'POST', body: {} })); if (r) { closeModal(); toast(r.message); loadSeats(); loadApprovals(false); } },
   seatDel: async (d) => { const r = await run('처리하는 중이에요', () => api(`/api/work/seats/${d.id}/delete`, { method: 'POST', body: {} })); if (r) { closeModal(); toast(r.message); loadSeats(); } },
   seatRelease: async (d) => { const r = await run('풀고 있어요', () => api(`/api/admin/seats/${d.id}/release`, { method: 'POST', body: { refund: d.refund === '1' } })); if (r) { closeModal(); toast(r.message); st.info = null; loadSeats(); afterMoney(); } },

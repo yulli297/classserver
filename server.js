@@ -2068,7 +2068,7 @@ async function resolveApproval(id, approve, by, override) {
     if (!approve) { t.update(ref, { status: '거절', handledAt: at, by }); return '거절했어요'; }
     const students = await loadStudents(t, x.studentId ? [x.studentId] : []);
     let seat = null, seatRef = null;
-    if (x.type === '자리징수') { seatRef = db.collection('seats').doc(x.seatId); seat = await t.get(seatRef); }
+    if (x.type === '자리징수' || x.type === '자리판매') { seatRef = db.collection('seats').doc(x.seatId); seat = await t.get(seatRef); }
     let amount = x.amount;
     if (x.type === '알바수당' && override !== undefined && override !== null && override !== '') {
       amount = toInt(override, '금액을 확인해 주세요');
@@ -2092,6 +2092,12 @@ async function resolveApproval(id, approve, by, override) {
       t.update(seatRef, { paid: true, paidAt: at });
       t.update(students.get(x.studentId).ref, { seatPaid: true });
       amount = price;
+    } else if (x.type === '자리판매') {
+      if (!seat.exists) throw new UserError('그 자리가 사라졌어요');
+      const sd = seat.data();
+      if (sd.studentId !== x.studentId) throw new UserError('자리에 앉은 친구가 바뀌었어요');
+      if (!sd.paid) throw new UserError('돈을 낸 자리가 아니에요');
+      amount = stageSeatSale(t, students, seatRef, sd, `SS-${id}`, by, at);
     } else if (x.type === '알바수당') {
       stageEntry(t, students, { txId: `AB-${id}`, studentId: x.studentId, kind: '업무수당', amount, reason: x.reason, by: '관리자' }, at);
     }
@@ -2191,10 +2197,26 @@ app.post('/api/work/report', auth, studentOnly, wrap(async (req, res) => {
 
 // ---------- 자리 ----------
 function seatLabelOf(s) { return `${s.row}-${s.col}`; }
+const SEAT_REQ_TYPES = ['자리징수', '자리판매'];
+// 자리를 팔 때: 세금 10%를 떼고 90%(반올림)만 돌려줘요
+const SEAT_SALE_TAX = 0.1;
+function seatSaleSplit(price) { const p = Math.max(0, Number(price) || 0); const refund = Math.round(p * (1 - SEAT_SALE_TAX)); return { refund, tax: p - refund }; }
+// 자리 판매를 트랜잭션에 올려요: 학생에게 90% 지급, 국고에서 90%만 나감(10%는 세금으로 국고에 남음), 자리 비우기. 돌려준 금액을 돌려줘요
+function stageSeatSale(t, students, seatRef, s, txBase, by, at) {
+  const { refund, tax } = seatSaleSplit(s.price);
+  const why = `${s.row}줄 ${s.col}칸 판매 (가격 ${(s.price || 0).toLocaleString()} · 세금 10% ${tax.toLocaleString()})`;
+  if (refund > 0) {
+    stageEntry(t, students, { txId: txBase, studentId: s.studentId, kind: '자리판매', amount: refund, reason: why, memo: seatRef.id, by }, at);
+    stageTreasury(t, `${txBase}:T`, { kind: '부동산개발', amount: -refund, reason: why, studentId: s.studentId, by }, at);
+  }
+  t.update(seatRef, { studentId: '', paid: false });
+  t.update(students.get(s.studentId).ref, { seat: '', seatPaid: false });
+  return refund;
+}
 async function cancelSeatRequests(seatId) {
   const snap = await db.collection('approvals').where('seatId', '==', seatId).get();
   const b = db.batch();
-  snap.docs.forEach((d) => { if (d.data().type === '자리징수' && d.data().status === '대기') b.update(d.ref, { status: '취소', handledAt: Timestamp.now(), by: '시스템' }); });
+  snap.docs.forEach((d) => { if (SEAT_REQ_TYPES.includes(d.data().type) && d.data().status === '대기') b.update(d.ref, { status: '취소', handledAt: Timestamp.now(), by: '시스템' }); });
   await b.commit();
 }
 async function seatsView() {
@@ -2202,10 +2224,11 @@ async function seatsView() {
   const studs = {};
   studSnap.docs.forEach((d) => (studs[d.id] = d.data()));
   const pend = {};
-  pendSnap.docs.forEach((d) => { if (d.data().type === '자리징수') pend[d.data().seatId] = d.id; });
+  const selling = {};
+  pendSnap.docs.forEach((d) => { if (d.data().type === '자리징수') pend[d.data().seatId] = d.id; else if (d.data().type === '자리판매') selling[d.data().seatId] = d.id; });
   const seats = seatSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => a.row - b.row || a.col - b.col).map((s) => {
     const bal = s.studentId && studs[s.studentId] ? studs[s.studentId].balance || 0 : 0;
-    return { id: s.id, row: s.row, col: s.col, price: s.price || 0, forSale: s.forSale !== false, studentId: s.studentId || '', name: s.studentId && studs[s.studentId] ? studs[s.studentId].name : '', paid: !!s.paid, balance: bal, shortfall: s.studentId ? Math.max(0, (s.price || 0) - bal) : 0, pending: !!pend[s.id] };
+    return { id: s.id, row: s.row, col: s.col, price: s.price || 0, forSale: s.forSale !== false, studentId: s.studentId || '', name: s.studentId && studs[s.studentId] ? studs[s.studentId].name : '', paid: !!s.paid, balance: bal, shortfall: s.studentId ? Math.max(0, (s.price || 0) - bal) : 0, pending: !!pend[s.id], selling: !!selling[s.id], refund: seatSaleSplit(s.price).refund };
   });
   const seated = {};
   seats.forEach((s) => { if (s.studentId) seated[s.studentId] = s.id; });
@@ -2311,6 +2334,20 @@ app.post('/api/work/seats/:id/collect', guard('자리관리'), wrap(async (req, 
   await db.collection('approvals').doc(newId('Q')).set({ type: '자리징수', requesterId: requester, studentId: s.studentId, seatId: d.id, amount: s.price, kind: '자리판매', reason: `${stu.data().name} · ${s.row}줄 ${s.col}칸`, status: '대기', at: Timestamp.now(), day: dayStr(new Date()) });
   okMsg(res, '선생님께 징수를 신청했어요. 승인되면 국고로 들어가요');
 }));
+// 자리 판매 신청 (국토교통부 장관): 선생님이 승인하면 자리가 비고, 세금 10%를 뗀 90%를 학생에게 돌려줘요
+app.post('/api/work/seats/:id/sell', guard('자리관리'), wrap(async (req, res) => {
+  const d = await db.collection('seats').doc(req.params.id).get();
+  if (!d.exists) throw new UserError('그런 자리가 없어요');
+  const s = d.data();
+  if (!s.studentId || !s.paid) throw new UserError('돈을 내고 산 자리만 팔 수 있어요');
+  const pend = (await db.collection('approvals').where('seatId', '==', d.id).get()).docs.some((x) => x.data().type === '자리판매' && x.data().status === '대기');
+  if (pend) throw new UserError('이미 판매를 신청해 둔 자리예요');
+  const stu = await db.collection('students').doc(s.studentId).get();
+  const { refund, tax } = seatSaleSplit(s.price);
+  const requester = req.user.role === 'teacher' ? '관리자' : req.user.id;
+  await db.collection('approvals').doc(newId('Q')).set({ type: '자리판매', requesterId: requester, studentId: s.studentId, seatId: d.id, amount: refund, kind: '부동산개발', reason: `${stu.exists ? stu.data().name : ''} · ${s.row}줄 ${s.col}칸 (가격 ${(s.price || 0).toLocaleString()} · 세금 10% ${tax.toLocaleString()})`, status: '대기', at: Timestamp.now(), day: dayStr(new Date()) });
+  okMsg(res, `선생님께 판매를 신청했어요. 승인되면 ${refund.toLocaleString()}(90%)을 돌려받아요`);
+}));
 app.post('/api/work/seats/:id/delete', guard('자리관리'), wrap(async (req, res) => {
   const ref = db.collection('seats').doc(req.params.id), d = await ref.get();
   if (!d.exists) throw new UserError('그런 자리가 없어요');
@@ -2327,13 +2364,14 @@ app.post('/api/admin/seats/reset-all', guard('teacher'), wrap(async (req, res) =
   const ops = [];
   seatSnap.docs.forEach((d) => ops.push((b) => b.delete(d.ref)));
   studSnap.docs.forEach((d) => { const x = d.data(); if (x.seat || x.seatPaid) ops.push((b) => b.update(d.ref, { seat: '', seatPaid: false })); });
-  apSnap.docs.forEach((d) => { if (d.data().type === '자리징수') ops.push((b) => b.update(d.ref, { status: '취소', handledAt: Timestamp.now(), by: '시스템' })); });
+  apSnap.docs.forEach((d) => { if (SEAT_REQ_TYPES.includes(d.data().type)) ops.push((b) => b.update(d.ref, { status: '취소', handledAt: Timestamp.now(), by: '시스템' })); });
   for (let i = 0; i < ops.length; i += 400) { const b = db.batch(); ops.slice(i, i + 400).forEach((f) => f(b)); await b.commit(); }
   okMsg(res, `자리 ${seatSnap.size}칸을 모두 지웠어요. 새로 만들어 주세요`);
 }));
 // 이미 낸 자리 풀기 (선생님만, 돈을 돌려줄 수도 있어요)
 app.post('/api/admin/seats/:id/release', guard('teacher'), wrap(async (req, res) => {
   const refund = req.body.refund === true;
+  let back = 0;
   const ref = db.collection('seats').doc(req.params.id);
   await db.runTransaction(async (t) => {
     const d = await t.get(ref);
@@ -2343,15 +2381,14 @@ app.post('/api/admin/seats/:id/release', guard('teacher'), wrap(async (req, res)
     const students = await loadStudents(t, [s.studentId]);
     const at = Timestamp.now();
     if (refund && s.paid && s.price > 0) {
-      const tx = `SR-${d.id}-${Date.now().toString(36)}`;
-      stageEntry(t, students, { txId: tx, studentId: s.studentId, kind: '자리환불', amount: s.price, reason: `${s.row}줄 ${s.col}칸 환불`, by: '관리자' }, at);
-      stageTreasury(t, `${tx}:T`, { kind: '부동산개발', amount: -s.price, reason: '자리 환불', studentId: s.studentId, by: '관리자' }, at);
+      back = stageSeatSale(t, students, ref, s, `SR-${d.id}-${Date.now().toString(36)}`, '관리자', at);
+    } else {
+      t.update(ref, { studentId: '', paid: false });
+      t.update(students.get(s.studentId).ref, { seat: '', seatPaid: false });
     }
-    t.update(ref, { studentId: '', paid: false });
-    t.update(students.get(s.studentId).ref, { seat: '', seatPaid: false });
   });
   await cancelSeatRequests(req.params.id);
-  okMsg(res, refund ? '자리를 풀고 돈을 돌려줬어요' : '자리를 풀었어요');
+  okMsg(res, refund ? `자리를 풀고 세금 10%를 뗀 ${back.toLocaleString()}을 돌려줬어요` : '자리를 풀었어요');
 }));
 
 // ---------- 국세청: 국고 지출 신청 ----------
