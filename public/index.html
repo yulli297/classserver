@@ -539,7 +539,7 @@ async function enter() {
 /* 직업 배정 실시간 반영 (학생 화면)
    15초마다 서버에 '내 직업 번호표'만 물어봐요. 서버는 Firestore를 읽지 않고 기억만 보고 답해요.
    번호표가 바뀌면 그때만 직업 정보를 새로 읽어요. 화면이 숨겨져 있거나 10분 넘게 아무것도 안 하면 묻지 않아요(서버가 잠들 수 있게). */
-const JOB_POLL_MS = 15000, IDLE_MS = 10 * 60 * 1000;
+const JOB_POLL_MS = 60000, IDLE_MS = 10 * 60 * 1000;
 st.lastAct = Date.now();
 let jobChecking = false;
 async function checkJob() {
