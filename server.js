@@ -280,7 +280,52 @@ const bumpJob = (ids) => { const t = Date.now(); if (!ids) jobVer.all = t; else 
 const jobVerOf = (id) => `${jobVer.all}:${jobVer.by[id] || 0}`;
 // 화면 버전: index.html 내용으로 만든 값. 새로 배포되면 바뀌어서, 예전 화면을 열어 둔 학생 기기가 스스로 새로고침해요
 const BUILD = crypto.createHash('md5').update(require('fs').readFileSync(path.join(__dirname, 'public', 'index.html'))).digest('hex').slice(0, 10);
-const clearCaches = () => { settingsCache = { at: 0, value: null }; jobsCache = { at: 0, value: null }; clearNames(); bumpJob(); };
+let ratesCache = { at: 0, value: null };
+const RATES_TTL = 10 * 60 * 1000;
+const clearRates = () => { ratesCache = { at: 0, value: null }; };
+let shopItemsCache = { at: 0, snap: null };
+const SHOP_TTL = 10 * 60 * 1000;
+const clearShopItems = () => { shopItemsCache = { at: 0, snap: null }; };
+async function getShopItemsSnap() {
+  if (shopItemsCache.snap && Date.now() - shopItemsCache.at < SHOP_TTL) return shopItemsCache.snap;
+  const snap = await db.collection('shopItems').get();
+  shopItemsCache = { at: Date.now(), snap };
+  return snap;
+}
+let boardsCache = { at: 0, snap: null };
+const BOARDS_TTL = 30 * 60 * 1000;
+const clearBoardsList = () => { boardsCache = { at: 0, snap: null }; };
+async function getBoardsSnap() {
+  if (boardsCache.snap && Date.now() - boardsCache.at < BOARDS_TTL) return boardsCache.snap;
+  const snap = await db.collection('boards').get();
+  boardsCache = { at: Date.now(), snap };
+  return snap;
+}
+// 보드 사진·파일 메모리 캐시 (최대 32MB LRU — 한 번 읽은 사진·파일은 Firestore를 다시 읽지 않아요)
+const MEDIA_MAX_BYTES = 32 * 1024 * 1024;
+const mediaCache = new Map();
+let mediaBytes = 0;
+function clearMediaCache() { mediaCache.clear(); mediaBytes = 0; }
+function getMediaCache(key) {
+  const hit = mediaCache.get(key);
+  if (!hit) return null;
+  mediaCache.delete(key);
+  mediaCache.set(key, hit);
+  return hit;
+}
+function setMediaCache(key, entry) {
+  const size = entry.buf.length;
+  if (size > 4 * 1024 * 1024) return;
+  if (mediaCache.has(key)) { mediaBytes -= mediaCache.get(key).buf.length; mediaCache.delete(key); }
+  while (mediaBytes + size > MEDIA_MAX_BYTES && mediaCache.size > 0) {
+    const oldestKey = mediaCache.keys().next().value;
+    mediaBytes -= mediaCache.get(oldestKey).buf.length;
+    mediaCache.delete(oldestKey);
+  }
+  mediaCache.set(key, entry);
+  mediaBytes += size;
+}
+const clearCaches = () => { settingsCache = { at: 0, value: null }; jobsCache = { at: 0, value: null }; clearNames(); clearRates(); clearShopItems(); clearBoardsList(); bumpJob(); };
 
 // ----------------------------------------------------------------------
 //  읽기 줄이기 (Firestore 무료 한도 보호)
@@ -342,6 +387,9 @@ app.use('/api', (req, res, next) => {
     res.on('finish', () => { // 저장이 끝난 뒤에도 한 번 더 비워서, 저장 중에 읽은 옛 값이 남지 않게 해요
       readCache.clear(); treasuryC.dirty(); creditC.dirty();
       if (/seat|approval|student|import|reset|settings/.test(req.path)) realtyCache = { at: 0, value: null }; // 자리가 바뀔 수 있는 저장 뒤에는 부동산 현황을 새로 읽어요
+      if (/shop|buy|item|tax|import|reset|wipe/.test(req.path)) clearShopItems();
+      if (/rate|bank|import|reset/.test(req.path)) clearRates();
+      if (/admin\/board|import|reset|wipe/.test(req.path)) clearBoardsList();
       if (req.path === '/admin/import') { clearNames(); clearAllBoards(); treasuryC.clear(); creditC.clear(); }
     });
   }
@@ -675,7 +723,7 @@ async function shopView(studentId) {
   const cycle = cycleOf(now, startDayOf(S));
   const today = dayStr(now);
   const [itemsSnap, todaySnap, me, names] = await Promise.all([
-    db.collection('shopItems').get(),
+    getShopItemsSnap(),
     db.collection('sales').where('day', '==', today).where('studentId', '==', studentId).get(),
     db.collection('students').doc(String(studentId)).get(),
     studentNames(),
@@ -795,7 +843,7 @@ function itemFields(b) {
 app.get('/api/admin/shop', guard('상점관리'), wrap(async (req, res) => {
   const S = await getSettings();
   const cycle = cycleOf(new Date(), startDayOf(S));
-  const [itemsSnap, studentsSnap] = await Promise.all([db.collection('shopItems').get(), db.collection('students').get()]);
+  const [itemsSnap, studentsSnap] = await Promise.all([getShopItemsSnap(), db.collection('students').get()]);
   const exempt = new Set(studentsSnap.docs.filter((d) => d.data().seat && d.data().seatPaid).map((d) => d.id));
   const allIds = studentsSnap.docs.map((d) => d.id);
   const paidBy = await taxPaidBy(itemsSnap.docs.map((d) => ({ id: d.id, ...d.data() })), cycle);
@@ -1028,9 +1076,11 @@ app.post('/api/admin/groups/:id/cancel', guard('teacher'), wrap(async (req, res)
 const DAY_MS = 864e5;
 const fmtMD = (d) => { const k = kst(d).toISOString(); return `${Number(k.slice(5, 7))}/${Number(k.slice(8, 10))}`; };
 async function getRates() {
+  if (ratesCache.value && Date.now() - ratesCache.at < RATES_TTL) return ratesCache.value;
   const snap = await db.collection('rates').get();
   const out = {};
   snap.docs.forEach((d) => (out[d.data().days] = d.data()));
+  ratesCache = { at: Date.now(), value: out };
   return out;
 }
 function depositView(d, now) {
@@ -1277,7 +1327,7 @@ app.post('/api/admin/students/:id/rename', guard('teacher'), wrap(async (req, re
 }));
 // ---------- 개인정보: 학생 한 명 삭제 · 학년말 전체 삭제 ----------
 async function commitOps(ops) { for (let i = 0; i < ops.length; i += 400) { const b = db.batch(); ops.slice(i, i + 400).forEach((f) => f(b)); await b.commit(); } }
-function afterWipe() { clearNames(); clearAllBoards(); treasuryC.clear(); creditC.clear(); readCache.clear(); }
+function afterWipe() { clearNames(); clearAllBoards(); clearShopItems(); clearRates(); treasuryC.clear(); creditC.clear(); readCache.clear(); }
 // 학생 한 명의 기록을 모두 지워요 (국고 기록은 반 전체 돈이라 남기고 학생 표시만 지워요)
 app.post('/api/admin/students/:id/delete', guard('teacher'), wrap(async (req, res) => {
   const id = String(req.params.id);
@@ -1442,7 +1492,7 @@ app.post('/api/admin/credit', guard('teacher'), wrap(async (req, res) => {
 // 이번 세금 주기에 아직 안 낸 학생 (월세는 자리를 산 학생 제외)
 async function unpaidTaxes(S) {
   const cycle = cycleOf(new Date(), startDayOf(S));
-  const [items, studs] = await Promise.all([db.collection('shopItems').get(), db.collection('students').get()]);
+  const [items, studs] = await Promise.all([getShopItemsSnap(), db.collection('students').get()]);
   const paid = await taxPaidBy(items.docs.map((d) => ({ id: d.id, ...d.data() })).filter((it) => it.active !== false), cycle);
   const all = studs.docs.map((d) => ({ id: d.id, ...d.data() }));
   return items.docs.map((d) => ({ id: d.id, ...d.data() })).filter((it) => it.category === '세금' && it.active !== false).sort((a, b) => (a.order || 0) - (b.order || 0)).map((it) => {
@@ -1497,17 +1547,17 @@ const FILE_EXTS = ['md', 'pdf', 'txt'];
 // (전에는 쓰기마다 기억을 지워서, 다음에 보드를 연 학생이 글·댓글·추천을 통째로 다시 읽었어요 → Firestore 읽기가 많았어요).
 // 기억을 통째로 지우는 건 판 정리·보드 설정 바꾸기·보드 지우기·데이터 가져오기처럼 드문 선생님 작업 때만이에요.
 const boardCache = { ver: 0, posts: new Map(), counts: null, countsAt: 0 };
-const BOARD_TTL = 30 * 60 * 1000, COUNTS_TTL = 30 * 60 * 1000;
+const BOARD_TTL = 30 * 60 * 1000, COUNTS_TTL = 6 * 3600 * 1000;
 function clearBoard(boardId) { boardCache.ver++; boardCache.posts.delete(String(boardId)); }
 // 기억해 둔 보드가 있으면 그 자리에서 고쳐요 (없으면 다음에 열 때 읽어요). ver를 올려서, 지금 읽는 중인 옛 내용이 기억되지 않게 해요.
 function patchBoard(boardId, fn) { boardCache.ver++; const hit = boardCache.posts.get(String(boardId)); if (hit) fn(hit); }
 const cachedPost = (raw, id) => raw.ps.find((x) => x.id === id);
-function clearAllBoards() { boardCache.ver++; boardCache.posts.clear(); boardCache.counts = null; }
+function clearAllBoards() { boardCache.ver++; boardCache.posts.clear(); boardCache.counts = null; clearBoardsList(); clearMediaCache(); }
 function bumpCount(boardId, delta) { boardCache.ver++; if (boardCache.counts) boardCache.counts[boardId] = Math.max(0, (boardCache.counts[boardId] || 0) + delta); }
 async function boardCounts() {
   if (boardCache.counts && Date.now() - boardCache.countsAt < COUNTS_TTL) return boardCache.counts;
   const v = boardCache.ver;
-  const snap = await db.collection('boardPosts').get();
+  const snap = await db.collection('boardPosts').select('boardId', 'deleted').get();
   const counts = {};
   snap.docs.forEach((d) => { if (!d.data().deleted) counts[d.data().boardId] = (counts[d.data().boardId] || 0) + 1; });
   if (v === boardCache.ver) { boardCache.counts = counts; boardCache.countsAt = Date.now(); }
@@ -1563,8 +1613,10 @@ const postView = (p, nm, me, extra) => ({ id: p.id, name: nm(p.authorId), at: ti
 const boardOf = (d) => ({ id: d.id, name: d.data().name, desc: d.data().desc || '', comments: d.data().comments !== false, likes: d.data().likes !== false, active: d.data().active !== false, layout: d.data().layout === 'free' ? 'free' : 'grid', pinned: !!d.data().pinned });
 
 async function getBoard(id) {
-  const d = await db.collection('boards').doc(String(id || '')).get();
-  if (!d.exists) throw new UserError('그런 보드가 없어요');
+  const target = String(id || '');
+  const snap = await getBoardsSnap();
+  const d = snap.docs.find((doc) => doc.id === target);
+  if (!d) throw new UserError('그런 보드가 없어요');
   return boardOf(d);
 }
 function cleanPhotos(list, S, keepCount = 0) {
@@ -1647,7 +1699,7 @@ const boardSort = (a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (a.sort ?
 // 보드 목록 (선생님은 숨긴 보드도 보임)
 app.get('/api/board', auth, wrap(async (req, res) => {
   const teacher = req.user.role === 'teacher';
-  const [bs, counts, S] = await Promise.all([db.collection('boards').get(), boardCounts(), getSettings()]);
+  const [bs, counts, S] = await Promise.all([getBoardsSnap(), boardCounts(), getSettings()]);
   const boards = bs.docs.map((d) => ({ ...boardOf(d), createdMs: d.data().createdMs || 0, sort: d.data().sort, count: counts[d.id] || 0 }))
     .filter((b) => teacher || b.active).sort(boardSort).map(({ sort, ...b }) => b);
   res.json({ boards, maxPhotos: Number(S.보드최대사진) || 6, maxFiles: Number(S.보드최대파일) || 3, teacher });
@@ -1674,24 +1726,38 @@ app.get('/api/board/:id/posts', auth, wrap(async (req, res) => {
 
 // 사진 파일 (<img src>가 헤더를 못 보내서 ?t=토큰으로 확인)
 app.get('/api/board/photo/:id', mediaAuth, wrap(async (req, res) => {
-  const d = await db.collection('boardPhotos').doc(String(req.params.id)).get();
-  if (!d.exists) return res.status(404).json({ error: '사진을 찾을 수 없어요' });
+  const id = String(req.params.id);
+  const key = 'p:' + id;
+  let entry = getMediaCache(key);
+  if (!entry) {
+    const d = await db.collection('boardPhotos').doc(id).get();
+    if (!d.exists) return res.status(404).json({ error: '사진을 찾을 수 없어요' });
+    entry = { buf: Buffer.from(d.data().data, 'base64') };
+    setMediaCache(key, entry);
+  }
   res.set('Content-Type', 'image/jpeg');
-  res.set('Cache-Control', 'private, max-age=86400');
-  res.send(Buffer.from(d.data().data, 'base64'));
+  res.set('Cache-Control', 'private, max-age=604800, immutable');
+  res.send(entry.buf);
 }));
 
 // 첨부 파일 (?m=사진·파일 보기 표로 확인, ?dl=1이면 내려받기)
 app.get('/api/board/file/:id', mediaAuth, wrap(async (req, res) => {
-  const d = await db.collection('boardFiles').doc(String(req.params.id)).get();
-  if (!d.exists) return res.status(404).json({ error: '파일을 찾을 수 없어요' });
-  const f = d.data();
-  const encoded = encodeURIComponent(f.name || 'file').replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
-  res.set('Content-Type', f.ext === 'pdf' ? 'application/pdf' : 'text/plain; charset=utf-8');
+  const id = String(req.params.id);
+  const key = 'f:' + id;
+  let entry = getMediaCache(key);
+  if (!entry) {
+    const d = await db.collection('boardFiles').doc(id).get();
+    if (!d.exists) return res.status(404).json({ error: '파일을 찾을 수 없어요' });
+    const f = d.data();
+    entry = { buf: Buffer.from(f.data, 'base64'), name: f.name || 'file', ext: f.ext || '' };
+    setMediaCache(key, entry);
+  }
+  const encoded = encodeURIComponent(entry.name).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+  res.set('Content-Type', entry.ext === 'pdf' ? 'application/pdf' : 'text/plain; charset=utf-8');
   res.set('X-Content-Type-Options', 'nosniff');
   res.set('Content-Disposition', `${req.query.dl === '1' ? 'attachment' : 'inline'}; filename*=UTF-8''${encoded}`);
-  res.set('Cache-Control', 'private, max-age=86400');
-  res.send(Buffer.from(f.data, 'base64'));
+  res.set('Cache-Control', 'private, max-age=604800, immutable');
+  res.send(entry.buf);
 }));
 
 app.post('/api/board/post', auth, studentOnly, wrap(async (req, res) => {
