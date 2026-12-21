@@ -39,7 +39,7 @@ const DEFAULTS = {
   세금초기화일: 16, // 매달 이 날 새 세금 주기가 시작
   신용시작점수: 15,
   신용등급컷: '24,18,12,6',
-  수학등급컷: '80,64,40,28',
+  수학등급컷: '70,55,45,30',
   제출점수: 1,
   미제출점수: 0,
   수학최대점수: 100,
@@ -257,6 +257,11 @@ async function getSettings() {
   if (!stored.수학등급컷1109적용) {
     stored.수학등급컷 = '80,64,40,28';
     db.collection('meta').doc('settings').set({ 수학등급컷: stored.수학등급컷, 수학등급컷1109적용: true }, { merge: true }).catch((e) => console.error(e));
+  }
+  // 한 번만: 수학 등급 기준을 70/55/45/30으로 바꿔요 (2026-12 단원평가 기준). 그 뒤에는 설정에서 바꾼 값을 따라요.
+  if (!stored.수학등급컷1221적용) {
+    stored.수학등급컷 = '70,55,45,30';
+    db.collection('meta').doc('settings').set({ 수학등급컷: stored.수학등급컷, 수학등급컷1221적용: true }, { merge: true }).catch((e) => console.error(e));
   }
   const value = { ...DEFAULTS, ...stored };
   settingsCache = { at: Date.now(), value };
