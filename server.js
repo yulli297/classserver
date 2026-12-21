@@ -1,10 +1,10 @@
 // 돼지공주나라 서버 v3 — 기존 Apps Script 앱의 규칙을 Firebase(Firestore)로 옮긴 버전
 // 1단계: 기본정보 · 상점(세금/간식/쿠폰/공동구매) · 신용 · 월급 · 국고
-const express = require('express');
+const express = globalThis.__NETLIFY_EXPRESS__ || require('express');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const admin = require('firebase-admin');
+const admin = globalThis.__NETLIFY_FIREBASE_ADMIN__ || require('firebase-admin');
 
 // ---------- 환경설정 (Render / Netlify 환경변수) ----------
 const SECRET = process.env.TOKEN_SECRET || 'change-me';
