@@ -2,10 +2,11 @@
 // 1단계: 기본정보 · 상점(세금/간식/쿠폰/공동구매) · 신용 · 월급 · 국고
 const express = require('express');
 const crypto = require('crypto');
+const fs = require('fs');
 const path = require('path');
 const admin = require('firebase-admin');
 
-// ---------- 환경설정 (Render 환경변수) ----------
+// ---------- 환경설정 (Render / Netlify 환경변수) ----------
 const SECRET = process.env.TOKEN_SECRET || 'change-me';
 const TEACHER_PASSWORD = process.env.TEACHER_PASSWORD || 'teacher1234';
 // 구글 계정으로 선생님 자동 로그인: 구글 Cloud에서 만든 웹 클라이언트 ID를 GOOGLE_CLIENT_ID에 넣으면 켜져요.
@@ -22,9 +23,15 @@ admin.initializeApp({ credential: admin.credential.cert(serviceAccount) });
 const db = admin.firestore();
 const Timestamp = admin.firestore.Timestamp;
 
+const publicDir = [
+  path.join(__dirname, 'public'),
+  path.resolve(__dirname, '../../public'),
+  path.resolve(process.cwd(), 'public'),
+].find((p) => fs.existsSync(path.join(p, 'index.html'))) || path.join(__dirname, 'public');
+
 const app = express();
 app.use(express.json({ limit: '12mb' })); // 보드 사진(줄인 JPEG 최대 6장)과 파일(최대 3개) 때문에 넉넉하게
-app.use(express.static(path.join(__dirname, 'public')));
+app.use(express.static(publicDir));
 
 // ======================================================================
 //  기본 설정값 (기존 '설정' 시트와 같은 이름·같은 기본값)
@@ -284,7 +291,10 @@ const jobVer = { all: Date.now(), by: {} };
 const bumpJob = (ids) => { const t = Date.now(); if (!ids) jobVer.all = t; else ids.forEach((id) => (jobVer.by[id] = t)); };
 const jobVerOf = (id) => `${jobVer.all}:${jobVer.by[id] || 0}`;
 // 화면 버전: index.html 내용으로 만든 값. 새로 배포되면 바뀌어서, 예전 화면을 열어 둔 학생 기기가 스스로 새로고침해요
-const BUILD = crypto.createHash('md5').update(require('fs').readFileSync(path.join(__dirname, 'public', 'index.html'))).digest('hex').slice(0, 10);
+const indexHtmlPath = path.join(publicDir, 'index.html');
+const BUILD = fs.existsSync(indexHtmlPath)
+  ? crypto.createHash('md5').update(fs.readFileSync(indexHtmlPath)).digest('hex').slice(0, 10)
+  : (process.env.DEPLOY_ID || 'v3').slice(0, 10);
 let ratesCache = { at: 0, value: null };
 const RATES_TTL = 10 * 60 * 1000;
 const clearRates = () => { ratesCache = { at: 0, value: null }; };
