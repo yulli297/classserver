@@ -493,7 +493,14 @@ function initGoogle(auto) {
   s.onload = () => {
     if (!window.google || !google.accounts || !google.accounts.id) return;
     googleReady = true;
-    google.accounts.id.initialize({ client_id: googleClientId, callback: googleCredential, auto_select: !!auto, cancel_on_tap_outside: false });
+    google.accounts.id.initialize({
+      client_id: googleClientId,
+      callback: googleCredential,
+      auto_select: !!auto,
+      cancel_on_tap_outside: false,
+      use_fedcm_for_prompt: false,
+      use_fedcm_for_button: false,
+    });
     if (teacherLogin) showGoogleButton();
     if (auto && !$('#login').hidden) google.accounts.id.prompt();
   };
