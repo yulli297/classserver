@@ -31,6 +31,7 @@ const publicDir = [
 
 const app = express();
 app.use(express.json({ limit: '12mb' })); // 보드 사진(줄인 JPEG 최대 6장)과 파일(최대 3개) 때문에 넉넉하게
+app.use(express.urlencoded({ extended: false })); // 구글 리디렉션 로그인(form POST) 수신용
 app.use(express.static(publicDir));
 
 // ======================================================================
@@ -534,9 +535,9 @@ app.post('/api/login', wrap(async (req, res) => {
 }));
 
 // 구글 로그인: 구글이 발급한 신분 확인 토큰을 구글 서버에 물어 확인하고, 선생님 계정 목록에 있으면 선생님 토큰을 줘요.
-app.post('/api/login/google', wrap(async (req, res) => {
+async function verifyGoogleCredential(rawCredential) {
   if (!GOOGLE_CLIENT_ID) throw new UserError('구글 로그인이 아직 설정되지 않았어요');
-  const credential = String((req.body || {}).credential || '');
+  const credential = String(rawCredential || '');
   if (!credential) throw new UserError('구글 로그인 정보가 없어요');
   let info;
   try {
@@ -553,11 +554,43 @@ app.post('/api/login/google', wrap(async (req, res) => {
   if (linked) { // [임시] 학생과 연결된 구글 계정이면 그 학생으로 들어가요
     const q = await db.collection('students').where('name', '==', linked).limit(1).get();
     if (q.empty) throw new UserError(`${linked} 학생을 찾지 못했어요`);
-    return res.json({ token: makeToken({ role: 'student', id: q.docs[0].id }, 24 * 60), role: 'student' });
+    return { token: makeToken({ role: 'student', id: q.docs[0].id }, 24 * 60), role: 'student' };
   }
   if (!TEACHER_GOOGLE_EMAILS.includes(email)) throw new UserError('선생님 계정이 아니에요. 학생은 번호와 비밀번호로 들어가요');
-  res.json({ token: makeToken({ role: 'teacher', via: 'google', em: email }, 24 * 60), role: 'teacher' });
+  return { token: makeToken({ role: 'teacher', via: 'google', em: email }, 24 * 60), role: 'teacher' };
+}
+
+function getCookie(req, name) {
+  const raw = String(req.headers.cookie || '');
+  for (const part of raw.split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    if (part.slice(0, i).trim() === name) {
+      try { return decodeURIComponent(part.slice(i + 1).trim()); } catch (e) { return part.slice(i + 1).trim(); }
+    }
+  }
+  return '';
+}
+
+app.post('/api/login/google', wrap(async (req, res) => {
+  res.json(await verifyGoogleCredential((req.body || {}).credential));
 }));
+
+// 팝업 없는 리디렉션 방식 구글 로그인 수신 (ux_mode: 'redirect')
+app.post('/api/login/google-redirect', async (req, res) => {
+  try {
+    const csrfCookie = getCookie(req, 'g_csrf_token');
+    const csrfBody = String((req.body || {}).g_csrf_token || '');
+    if (!csrfCookie || !csrfBody || csrfCookie !== csrfBody) {
+      throw new UserError('구글 로그인 보안 확인에 실패했어요. 다시 시도해 주세요');
+    }
+    const result = await verifyGoogleCredential((req.body || {}).credential);
+    res.redirect(303, '/#gtoken=' + encodeURIComponent(result.token));
+  } catch (e) {
+    const msg = e instanceof UserError ? e.message : '구글 로그인 중 문제가 생겼어요. 다시 시도해 주세요';
+    res.redirect(303, '/#gerr=' + encodeURIComponent(msg));
+  }
+});
 
 app.post('/api/pin', auth, studentOnly, wrap(async (req, res) => {
   const { oldPin, newPin } = req.body;
