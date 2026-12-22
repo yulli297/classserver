@@ -495,6 +495,8 @@ function initGoogle(auto) {
     googleReady = true;
     google.accounts.id.initialize({
       client_id: googleClientId,
+      ux_mode: 'redirect',
+      login_uri: location.origin + '/api/login/google-redirect',
       callback: googleCredential,
       auto_select: !!auto,
       cancel_on_tap_outside: false,
@@ -2322,6 +2324,19 @@ document.addEventListener('change', async (e) => {
    시작
 ==================================================================== */
 (async function boot() {
+  // 팝업 없는 구글 리디렉션 로그인 결과(#gtoken=... 또는 #gerr=...) 처리
+  let googleRedirectErr = '';
+  if (location.hash && (location.hash.startsWith('#gtoken=') || location.hash.startsWith('#gerr='))) {
+    const h = location.hash;
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { location.hash = ''; }
+    if (h.startsWith('#gtoken=')) {
+      st.token = decodeURIComponent(h.slice('#gtoken='.length));
+      saveToken();
+      try { localStorage.setItem('pigteacherdev', '1'); } catch (e) {}
+    } else if (h.startsWith('#gerr=')) {
+      googleRedirectErr = decodeURIComponent(h.slice('#gerr='.length));
+    }
+  }
   try { const c = await fetch('/api/country').then((r) => r.json()); googleClientId = c.googleClientId || ''; if (c.name) { document.title = c.name; $('#lname').textContent = c.name; $('#brandName').textContent = c.name; } } catch (e) {}
   const t = loadToken();
   if (t) {
@@ -2335,7 +2350,12 @@ document.addEventListener('change', async (e) => {
     if (st.token) { st.token = null; try { toast('서버가 아직 준비되지 않았어요. 잠시 뒤 새로고침하면 저장된 로그인으로 들어가요', true); } catch (e) {} }  // 저장소의 로그인은 그대로 둬요
   }
   $('#login').hidden = false;
-  if (isTeacherDevice()) initGoogle(true); // 선생님 기기만 구글 자동 로그인 안내가 떠요. 학생 기기는 구글 코드를 불러오지도 않아요
+  if (googleRedirectErr) {
+    if (!teacherLogin) $('#lswitch').click();
+    $('#lerr').textContent = googleRedirectErr;
+  } else if (isTeacherDevice()) {
+    initGoogle(true); // 선생님 기기만 구글 자동 로그인 안내가 떠요. 학생 기기는 구글 코드를 불러오지도 않아요
+  }
 })();
 </script>
 </body>
